@@ -1,0 +1,1123 @@
+Perfect 👍 Let’s walk through the read() syscall flow step by step in code, from user space → glibc → CPU → kernel. I’ll give you each stage one by one with real snippets (simplified from actual Linux/glibc sources).
+
+
+---
+
+🔹 Step 1. User program calls read()
+
+You write something like:
+
+#include <unistd.h>
+#include <fcntl.h>
+
+int main() {
+    char buf[10];
+    int fd = open("file.txt", O_RDONLY);
+    int n = read(fd, buf, sizeof(buf));   // <--- USER call
+    return 0;
+}
+
+Here read() is just a declaration from <unistd.h>.
+
+
+---
+
+🔹 Step 2. glibc wrapper for read()
+
+In glibc, read() is implemented like this (simplified):
+
+// glibc/sysdeps/unix/syscall-template.S
+ssize_t read(int fd, void *buf, size_t count) {
+    return syscall(SYS_read, fd, buf, count);
+}
+
+And the generic syscall() function uses inline assembly to issue the CPU instruction:
+
+// glibc/sysdeps/unix/syscall.S (x86_64)
+long int syscall(long int number, ...) {
+    // arguments go into registers: rdi, rsi, rdx, r10, r8, r9
+    movq %rdi, %rax        // syscall number -> rax
+    syscall                // CPU instruction: jump to kernel
+    ret
+}
+
+So glibc loads SYS_read = 0 into rax and executes syscall.
+
+
+---
+
+🔹 Step 3. CPU switches to kernel
+
+The CPU changes from user mode → kernel mode.
+
+It looks at the syscall table, entry 0, and jumps to sys_read inside the kernel.
+
+
+
+---
+
+🔹 Step 4. Kernel syscall entry: sys_read
+
+In the Linux kernel source (simplified):
+
+// fs/read_write.c
+SYSCALL_DEFINE3(read, unsigned int, fd, char __user *, buf, size_t, count)
+{
+    return ksys_read(fd, buf, count);   // delegate to helper
+}
+
+The SYSCALL_DEFINE3 macro expands into a function called sys_read.
+
+
+---
+
+🔹 Step 5. Kernel helper: ksys_read
+
+// fs/read_write.c
+ssize_t ksys_read(unsigned int fd, char __user *buf, size_t count)
+{
+    struct fd f = fdget_pos(fd);   // lookup file descriptor in kernel table
+    if (!f.file)
+        return -EBADF;             // invalid fd
+
+    ssize_t ret = vfs_read(f.file, buf, count, &f.pos); // VFS call
+    fdput_pos(f);
+    return ret;
+}
+
+So ksys_read translates your file descriptor into a kernel struct file object and then calls the VFS.
+
+
+---
+
+🔹 Step 6. Virtual File System (VFS)
+
+The VFS decides what kind of file you’re reading:
+
+Regular file → filesystem driver (ext4, xfs, etc.)
+
+Socket → network stack
+
+Pipe → pipe buffer
+
+
+Example VFS function:
+
+// fs/read_write.c
+ssize_t vfs_read(struct file *file, char __user *buf, size_t count, loff_t *pos)
+{
+    return file->f_op->read(file, buf, count, pos); 
+    // calls the correct driver (ext4, socket, etc.)
+}
+
+
+---
+
+🔹 Step 7. Return to user space
+
+The driver copies data into your buffer (via copy_to_user()).
+
+Return value (bytes read, or error code) is stored in CPU register rax.
+
+CPU switches back to user mode.
+
+glibc’s read() returns this value to your program.
+
+
+
+---
+
+✅ Summary Flow in Code
+
+user code:     read(fd, buf, count)
+   ↓
+glibc:         syscall(SYS_read, fd, buf, count)
+   ↓
+CPU:           syscall instruction → switch to kernel mode
+   ↓
+kernel:        sys_read(fd, buf, count)
+   ↓
+kernel:        ksys_read(fd, buf, count)
+   ↓
+kernel VFS:    vfs_read() → filesystem/socket driver
+   ↓
+user program:  returns number of bytes read
+
+
+---------------------------------------------------------------
+
+
+
+👉 Same step-by-step code breakdown for write() as well (so you can compare read vs write)
+
+
+
+----------------------------------------------------------------
+
+
+Perfect 🔥 Let’s now walk through write() in the same way we did for read().
+You’ll see they’re almost twins — only difference is one reads into a buffer, the other writes from a buffer.
+
+
+---
+
+🔹 Step 1. User program calls write()
+
+#include <unistd.h>
+#include <fcntl.h>
+
+int main() {
+    int fd = open("file.txt", O_WRONLY | O_CREAT, 0644);
+    char buf[] = "hello\n";
+    int n = write(fd, buf, sizeof(buf));   // <--- USER call
+    return 0;
+}
+
+Here write() is declared in <unistd.h> but implemented in glibc.
+
+
+---
+
+🔹 Step 2. glibc wrapper for write()
+
+Inside glibc, write() is just a wrapper around the syscall() function:
+
+// glibc: sysdeps/unix/syscall-template.S
+ssize_t write(int fd, const void *buf, size_t count) {
+    return syscall(SYS_write, fd, buf, count);
+}
+
+And the generic syscall() issues the actual CPU instruction:
+
+// simplified assembly for x86_64
+movq $1, %rax       # SYS_write = 1
+movq fd, %rdi       # arg1: fd
+movq buf, %rsi      # arg2: buf
+movq count, %rdx    # arg3: count
+syscall             # jump into kernel
+
+
+---
+
+🔹 Step 3. CPU mode switch
+
+The syscall instruction switches CPU from user mode → kernel mode.
+
+The syscall number 1 is looked up in the syscall table.
+
+Entry 1 maps to sys_write.
+
+
+
+---
+
+🔹 Step 4. Kernel syscall entry: sys_write
+
+// fs/read_write.c
+SYSCALL_DEFINE3(write, unsigned int, fd, const char __user *, buf, size_t, count)
+{
+    return ksys_write(fd, buf, count);
+}
+
+Macro SYSCALL_DEFINE3 expands into a function called sys_write().
+It immediately calls the helper ksys_write().
+
+
+---
+
+🔹 Step 5. Kernel helper: ksys_write
+
+// fs/read_write.c
+ssize_t ksys_write(unsigned int fd, const char __user *buf, size_t count)
+{
+    struct fd f = fdget_pos(fd);   // lookup fd in kernel's file table
+    if (!f.file)
+        return -EBADF;
+
+    ssize_t ret = vfs_write(f.file, buf, count, &f.pos); // go through VFS
+    fdput_pos(f);
+    return ret;
+}
+
+This finds the kernel’s struct file for your fd and forwards the request to the VFS layer.
+
+
+---
+
+🔹 Step 6. Virtual File System (VFS)
+
+The VFS dispatches to the correct file or device driver:
+
+// fs/read_write.c
+ssize_t vfs_write(struct file *file, const char __user *buf,
+                  size_t count, loff_t *pos)
+{
+    return file->f_op->write(file, buf, count, pos);
+    // calls the actual driver (ext4, socket, pipe, etc.)
+}
+
+Each driver implements its own .write method.
+
+For ext4: data goes to the page cache and eventually disk.
+
+For a socket: data goes to the network stack.
+
+For a pipe: data goes into the pipe buffer.
+
+
+
+---
+
+🔹 Step 7. Return to user space
+
+Data is copied from user buffer → kernel space (copy_from_user).
+
+Driver handles it and returns a result (bytes written or error).
+
+Value is placed in register rax.
+
+CPU switches back to user mode.
+
+glibc’s write() returns this value to your program.
+
+
+
+---
+
+✅ Final Flow (Write)
+
+user code:     write(fd, buf, count)
+   ↓
+glibc:         syscall(SYS_write, fd, buf, count)
+   ↓
+CPU:           syscall instruction → switch to kernel
+   ↓
+kernel:        sys_write(fd, buf, count)
+   ↓
+kernel:        ksys_write(fd, buf, count)
+   ↓
+kernel VFS:    vfs_write() → filesystem/socket driver
+   ↓
+user program:  returns number of bytes written
+
+
+---
+
+👉 So now you’ve got both read vs write side by side:
+
+read() → kernel copies data into your buffer (copy_to_user).
+
+write() → kernel copies data out of your buffer (copy_from_user).
+
+
+
+---------------------------------------------------------------------
+
+Would you like me to also show you a side-by-side diagram of read() vs write() flow (so you can compare visually)?
+
+
+---------------------------------------------------------------------
+
+
+
+Great 👍 Let’s put read() vs write() side by side in a visual diagram so you can clearly see the mirror effect between them.
+
+
+---
+
+🔹 Syscall Flow: read() vs write()
+
+USER SPACE                              KERNEL SPACE
+--------------------------------------------------------------------------------
+Your code:                              Syscall entry:
+   read(fd, buf, count)   ───────────►   sys_read()
+   write(fd, buf, count)  ───────────►   sys_write()
+
+glibc wrapper:                          Kernel helper:
+   syscall(SYS_read, ...) ───────────►   ksys_read()
+   syscall(SYS_write, ...) ──────────►   ksys_write()
+
+CPU instruction:                        Virtual File System (VFS):
+   mov rax, SYS_read                    vfs_read()   → file->f_op->read()
+   mov rax, SYS_write                   vfs_write()  → file->f_op->write()
+   syscall   (INT 0x80 on x86)
+
+Data movement:
+   [read()]   copy_to_user(buf)   ◄────  kernel buffer → user buffer
+   [write()]  copy_from_user(buf) ────►  user buffer   → kernel buffer
+
+Return value:                           Back to user mode:
+   n = bytes read                       return number of bytes read/written
+   n = bytes written
+
+
+---
+
+🔹 Mirror Image Summary
+
+read()
+
+User buffer is empty.
+
+Kernel fills it with data (from file/socket/etc).
+
+Uses copy_to_user().
+
+
+write()
+
+User buffer is full.
+
+Kernel takes data and sends it to file/socket/etc.
+
+Uses copy_from_user().
+
+
+
+
+---
+
+So you can think of it like:
+
+read() = kernel → user data flow
+
+write() = user → kernel data flow
+
+
+
+-------------------------------------------------------------------
+
+⚡ Do you want me to extend this diagram to include socket read/write (send/recv) as well, so you see how network syscalls fit into the same VFS pipeline?
+
+
+------------------------------------------------------------------
+
+
+Perfect 🔥 Let’s extend the diagram to cover file read/write and socket recv/send side by side.
+This way you’ll see that files, pipes, sockets, devices all go through the same VFS syscall pipeline, but branch into different drivers at the bottom.
+
+
+---
+
+🔹 Syscall Flow: File vs Socket I/O
+
+USER SPACE                               KERNEL SPACE
+--------------------------------------------------------------------------------
+File Read                                File Write
+---------                                ----------
+read(fd, buf, count)   ───────────────►  sys_read()
+                                          ↓
+glibc wrapper                            ksys_read()
+(syscall(SYS_read))                       ↓
+                                          vfs_read()
+CPU: syscall insn                         ↓
+                                          file->f_op->read()
+                                          (ext4_read_iter, etc.)
+                                          ↓
+copy_to_user(buf) ◄────────────────────  kernel buffer → user buffer
+
+
+Socket Receive                           Socket Send
+---------------                          ------------
+recv(fd, buf, count, flags) ──────────►  sys_recvfrom()
+                                          ↓
+glibc wrapper                            __sys_recvfrom()
+(syscall(SYS_recvfrom))                   ↓
+                                          sock_recvmsg()
+CPU: syscall insn                         ↓
+                                          sock->ops->recvmsg()
+                                          (tcp_recvmsg, udp_recvmsg, etc.)
+                                          ↓
+copy_to_user(buf) ◄────────────────────  kernel socket buffer → user buffer
+
+
+write(fd, buf, count)  ───────────────►  sys_write()
+                                          ↓
+glibc wrapper                            ksys_write()
+(syscall(SYS_write))                      ↓
+                                          vfs_write()
+CPU: syscall insn                         ↓
+                                          file->f_op->write()
+                                          (ext4_write_iter, etc.)
+                                          ↓
+copy_from_user(buf) ───────────────────► user buffer → kernel buffer
+
+
+send(fd, buf, count, flags) ──────────►  sys_sendto()
+                                          ↓
+glibc wrapper                            __sys_sendto()
+(syscall(SYS_sendto))                     ↓
+                                          sock_sendmsg()
+CPU: syscall insn                         ↓
+                                          sock->ops->sendmsg()
+                                          (tcp_sendmsg, udp_sendmsg, etc.)
+                                          ↓
+copy_from_user(buf) ───────────────────► user buffer → kernel socket buffer
+
+
+---
+
+🔹 Key Observations
+
+Files, pipes, sockets all use the same syscall pattern:
+glibc → syscall instruction → sys_* → ksys_* → VFS/sockets layer → driver
+
+Data movement:
+
+read() / recv() → kernel → user (copy_to_user)
+
+write() / send() → user → kernel (copy_from_user)
+
+
+Dispatch:
+
+For files: VFS calls file->f_op->read/write (e.g., ext4 driver).
+
+For sockets: Socket layer calls sock->ops->sendmsg/recvmsg (e.g., TCP/UDP).
+
+
+
+
+---
+
+
+
+✅ So the big picture:
+Whether you are reading/writing a file on disk, a pipe, or a TCP socket, the syscall entry points look the same. The kernel just dispatches to the correct backend driver (filesystem vs networking).
+
+
+---------------------------------------------------------------
+
+Would you like me to now show you the real Linux kernel function call chain for recv() (from sys_recvfrom down to tcp_recvmsg) so you can see how it flows in C code like we did with read()/write()?
+
+
+----------------------------------------------------------------
+
+
+
+Alright 🚀 let’s deep–dive into recv() (same applies to recvfrom() / recvmsg()) and trace it in the real Linux kernel code path.
+This will show you the exact C function chain from user space → kernel → TCP driver.
+
+
+---
+
+🔹 Step 1. User program calls recv()
+
+#include <sys/types.h>
+#include <sys/socket.h>
+
+int fd = socket(AF_INET, SOCK_STREAM, 0);
+char buf[1024];
+int n = recv(fd, buf, sizeof(buf), 0);  // <-- user space call
+
+
+---
+
+🔹 Step 2. glibc wrapper
+
+glibc implements recv() using the syscall:
+
+ssize_t recv(int fd, void *buf, size_t len, int flags) {
+    return syscall(SYS_recvfrom, fd, buf, len, flags, NULL, 0);
+}
+
+So under the hood, recv() is just recvfrom() with src_addr = NULL.
+
+
+---
+
+🔹 Step 3. Syscall entry (kernel)
+
+In the kernel (e.g. net/socket.c):
+
+// system call definition
+SYSCALL_DEFINE6(recvfrom, int, fd, void __user *, buf, size_t, len,
+                unsigned int, flags, struct sockaddr __user *, addr,
+                int __user *, addr_len)
+{
+    return __sys_recvfrom(fd, buf, len, flags, addr, addr_len);
+}
+
+
+---
+
+🔹 Step 4. Generic socket receive
+
+int __sys_recvfrom(int fd, void __user *ubuf, size_t size,
+                   unsigned int flags, struct sockaddr __user *addr,
+                   int __user *addr_len)
+{
+    struct socket *sock;
+    struct msghdr msg;
+    struct iovec iov;
+    int ret;
+
+    // Look up the socket struct from fd
+    sock = sockfd_lookup(fd, &ret);
+    if (!sock)
+        return ret;
+
+    iov.iov_base = ubuf;
+    iov.iov_len  = size;
+
+    msg.msg_iov = &iov;
+    msg.msg_iovlen = 1;
+    msg.msg_flags = flags;
+
+    // Delegate to socket layer
+    ret = sock_recvmsg(sock, &msg, flags);
+    fput_light(sock->file, fput_needed);
+    return ret;
+}
+
+So recvfrom() eventually calls sock_recvmsg().
+
+
+---
+
+🔹 Step 5. Socket layer dispatch
+
+int sock_recvmsg(struct socket *sock, struct msghdr *msg, int flags)
+{
+    return sock->ops->recvmsg(sock, msg, flags);
+}
+
+Each protocol (TCP, UDP, etc.) has its own .recvmsg handler.
+
+For TCP sockets:
+
+// in net/ipv4/tcp.c
+const struct proto_ops inet_stream_ops = {
+    .recvmsg = inet_recvmsg,
+    ...
+};
+
+So this points to inet_recvmsg().
+
+
+---
+
+🔹 Step 6. Protocol handler (TCP)
+
+// net/ipv4/af_inet.c
+int inet_recvmsg(struct socket *sock, struct msghdr *msg, size_t size, int flags)
+{
+    struct sock *sk = sock->sk;
+
+    return sk->sk_prot->recvmsg(sk, msg, size, flags);
+}
+
+For TCP:
+
+// net/ipv4/tcp.c
+struct proto tcp_prot = {
+    .recvmsg = tcp_recvmsg,
+    ...
+};
+
+So the final implementation is tcp_recvmsg().
+
+
+---
+
+🔹 Step 7. TCP receive
+
+// net/ipv4/tcp.c
+int tcp_recvmsg(struct sock *sk, struct msghdr *msg,
+                size_t len, int flags)
+{
+    // wait for data in TCP receive queue
+    // copy data from kernel socket buffer to user buffer
+    copied = tcp_copy_to_iovec(msg, skb, offset, len);
+
+    if (copied > 0)
+        return copied;
+    else
+        return -EAGAIN;
+}
+
+Here is where:
+
+Kernel checks the TCP receive queue.
+
+When data arrives from the NIC, it’s stored in a skb (socket buffer).
+
+Data is copied kernel → user buffer using copy_to_user().
+
+
+
+---
+
+🔹 Step 8. Return to user space
+
+tcp_recvmsg() returns number of bytes.
+
+That value bubbles back:
+tcp_recvmsg → inet_recvmsg → sock_recvmsg → __sys_recvfrom → sys_recvfrom
+
+CPU switches back to user mode.
+
+glibc’s recv() wrapper returns to your program.
+
+
+
+---
+
+✅ Final Flow (recv() on TCP socket)
+
+user code:     recv(fd, buf, len, flags)
+   ↓
+glibc:         syscall(SYS_recvfrom, ...)
+   ↓
+CPU:           syscall instruction → switch to kernel
+   ↓
+kernel:        sys_recvfrom()
+   ↓
+kernel:        __sys_recvfrom()
+   ↓
+kernel:        sock_recvmsg()
+   ↓
+kernel:        inet_recvmsg() (AF_INET)
+   ↓
+kernel:        tcp_recvmsg() (TCP protocol)
+   ↓
+data:          kernel TCP buffer → copy_to_user(buf)
+   ↓
+user program:  returns number of bytes received
+
+
+---
+
+So recv() is really just like read(), except instead of vfs_read() dispatching to a filesystem, you have sock_recvmsg() dispatching to the TCP/UDP protocol stack.
+
+
+--------------------------------------------------------------------------
+
+👉 Do you want me to also trace the send()/sendto() path (down to tcp_sendmsg()), so you’ll have the complete mirror picture of network syscalls just like we did for file read/write?
+
+-----------------------------------------------------------------------
+
+
+Perfect 😎 let’s now trace the send() / sendto() path the same way we did with recv().
+This will give you the full mirror picture of how user → kernel → TCP stack works.
+
+
+---
+
+🔹 Step 1. User program calls send()
+
+#include <sys/types.h>
+#include <sys/socket.h>
+
+int fd = socket(AF_INET, SOCK_STREAM, 0);
+char msg[] = "Hello";
+int n = send(fd, msg, sizeof(msg), 0);  // <-- user space call
+
+
+---
+
+🔹 Step 2. glibc wrapper
+
+glibc implements send() in terms of sendto():
+
+ssize_t send(int fd, const void *buf, size_t len, int flags) {
+    return syscall(SYS_sendto, fd, buf, len, flags, NULL, 0);
+}
+
+
+---
+
+🔹 Step 3. Syscall entry (kernel)
+
+In the kernel (e.g. net/socket.c):
+
+// system call definition
+SYSCALL_DEFINE6(sendto, int, fd, void __user *, buf, size_t, len,
+                unsigned int, flags, struct sockaddr __user *, addr,
+                int, addr_len)
+{
+    return __sys_sendto(fd, buf, len, flags, addr, addr_len);
+}
+
+
+---
+
+🔹 Step 4. Generic socket send
+
+int __sys_sendto(int fd, void __user *buf, size_t len,
+                 unsigned int flags, struct sockaddr __user *addr,
+                 int addr_len)
+{
+    struct socket *sock;
+    struct msghdr msg;
+    struct iovec iov;
+    int ret;
+
+    sock = sockfd_lookup(fd, &ret);
+    if (!sock)
+        return ret;
+
+    iov.iov_base = (void __user *)buf;
+    iov.iov_len  = len;
+
+    msg.msg_iov = &iov;
+    msg.msg_iovlen = 1;
+    msg.msg_flags = flags;
+
+    // Delegate to socket layer
+    ret = sock_sendmsg(sock, &msg);
+    fput_light(sock->file, fput_needed);
+    return ret;
+}
+
+So sendto() eventually calls sock_sendmsg().
+
+
+---
+
+🔹 Step 5. Socket layer dispatch
+
+int sock_sendmsg(struct socket *sock, struct msghdr *msg)
+{
+    return sock->ops->sendmsg(sock, msg, msg->msg_flags);
+}
+
+Each protocol (TCP, UDP, etc.) has its own .sendmsg handler.
+
+For TCP sockets:
+
+// in net/ipv4/tcp.c
+const struct proto_ops inet_stream_ops = {
+    .sendmsg = inet_sendmsg,
+    ...
+};
+
+So this points to inet_sendmsg().
+
+
+---
+
+🔹 Step 6. Protocol handler (TCP)
+
+// net/ipv4/af_inet.c
+int inet_sendmsg(struct socket *sock, struct msghdr *msg, size_t size)
+{
+    struct sock *sk = sock->sk;
+
+    return sk->sk_prot->sendmsg(sk, msg, size);
+}
+
+For TCP:
+
+// net/ipv4/tcp.c
+struct proto tcp_prot = {
+    .sendmsg = tcp_sendmsg,
+    ...
+};
+
+So the final implementation is tcp_sendmsg().
+
+
+---
+
+🔹 Step 7. TCP send
+
+// net/ipv4/tcp.c
+int tcp_sendmsg(struct sock *sk, struct msghdr *msg, size_t size)
+{
+    // copy data from user → kernel
+    copied = memcpy_from_msg(data, msg, size);  // uses copy_from_user()
+
+    // queue into TCP transmit queue (sk_buff)
+    tcp_queue_skb(sk, skb);
+
+    // push out if possible
+    tcp_push(sk, flags, mss_now, tp->nonagle, size, copied);
+
+    return copied;
+}
+
+Here is where:
+
+Data is copied user → kernel (copy_from_user()).
+
+Kernel wraps data into a socket buffer (skb).
+
+TCP layer handles congestion control, segmentation, retransmissions, etc.
+
+Data eventually goes to NIC driver → hardware → wire.
+
+
+
+---
+
+🔹 Step 8. Return to user space
+
+tcp_sendmsg() returns number of bytes copied.
+
+That value bubbles back:
+tcp_sendmsg → inet_sendmsg → sock_sendmsg → __sys_sendto → sys_sendto
+
+CPU switches back to user mode.
+
+glibc’s send() wrapper returns to your program.
+
+
+
+---
+
+✅ Final Flow (send() on TCP socket)
+
+user code:     send(fd, buf, len, flags)
+   ↓
+glibc:         syscall(SYS_sendto, ...)
+   ↓
+CPU:           syscall instruction → switch to kernel
+   ↓
+kernel:        sys_sendto()
+   ↓
+kernel:        __sys_sendto()
+   ↓
+kernel:        sock_sendmsg()
+   ↓
+kernel:        inet_sendmsg() (AF_INET)
+   ↓
+kernel:        tcp_sendmsg() (TCP protocol)
+   ↓
+data:          copy_from_user(buf) → TCP skb queue → NIC driver → network
+   ↓
+user program:  returns number of bytes sent
+
+
+---
+
+🔹 Mirror Comparison: recv() vs send()
+
+recv() → tcp_recvmsg() → copy_to_user()
+
+send() → tcp_sendmsg() → copy_from_user()
+
+
+So recv() pulls data kernel → user while send() pushes data user → kernel.
+They are exact opposites, just like read() vs write().
+
+
+---------------------------------------------------------------
+
+👉 Do you want me to now show you the real source code snippets of tcp_recvmsg() and tcp_sendmsg() side by side (with only the essential parts), so you can directly compare their logic?
+
+
+---------------------------------------------------------------
+
+
+Awesome — here are lean, representative snippets that show the core logic of the two TCP paths in Linux: tcp_recvmsg() (receive) and tcp_sendmsg() (send). I’m keeping them short, simplified, and version-agnostic so you see the shape without drowning in per-kernel details.
+
+> ⚠️ Note: Exact code varies by kernel version and config. The snippets below reflect the canonical flow you’ll find in net/ipv4/tcp.c (and helpers it calls).
+
+
+
+tcp_recvmsg() (receive path)
+
+// net/ipv4/tcp.c (simplified)
+int tcp_recvmsg(struct sock *sk, struct msghdr *msg, size_t len, int flags)
+{
+    size_t copied = 0;
+
+    // 1) Block (or not) until data is available in the TCP receive queue
+    while (copied < len) {
+        struct sk_buff *skb;
+
+        // Wait for data unless MSG_DONTWAIT, handle timeouts/signals
+        if (!tcp_data_ready(sk)) {
+            int err = tcp_wait_for_data(sk, flags);
+            if (err) return copied ? (int)copied : err; // EAGAIN/EINTR/ETIMEDOUT...
+        }
+
+        // 2) Peek the next skb containing payload
+        skb = tcp_peek_skb(sk);
+        if (!skb)    // race or FIN
+            break;
+
+        // 3) Copy payload from kernel TCP buffer -> user iov
+        size_t to_copy = min(len - copied, skb_available_data(skb));
+        int err = copy_to_iter_from_skb(msg->msg_iter, skb, to_copy);
+        if (err < 0) return copied ? (int)copied : err;
+
+        // 4) Consume bytes, advance read offset, pop skb if fully consumed
+        tcp_consume_bytes(sk, skb, to_copy);
+        copied += to_copy;
+
+        // Honor MSG_PEEK, MSG_TRUNC, MSG_WAITALL, etc. as needed
+        if (!(flags & MSG_WAITALL)) break;   // return what we have
+    }
+
+    return (int)copied;   // bytes delivered to user
+}
+
+Key ideas:
+
+Waits for data unless non-blocking.
+
+Pulls from TCP receive queue (sk_buffs).
+
+Copies kernel → user (copy_to_iter / copy_to_user).
+
+Updates flow control (ACKs/rcv window) as it consumes bytes.
+
+Handles flags (MSG_PEEK, MSG_WAITALL, etc.), timeouts, and signals.
+
+
+
+---
+
+tcp_sendmsg() (send path)
+
+// net/ipv4/tcp.c (simplified)
+int tcp_sendmsg(struct sock *sk, struct msghdr *msg, size_t size)
+{
+    size_t copied = 0;
+
+    // 1) Loop until all user data is queued (or we hit an error)
+    while (copied < size) {
+        size_t chunk = min_t(size_t, size - copied, tcp_writable_bytes(sk));
+        struct sk_buff *skb;
+
+        if (!chunk) {
+            // No room in cwnd/send buffer: block or return EAGAIN if nonblocking
+            int err = tcp_wait_for_space(sk, msg->msg_flags);
+            if (err) return copied ? (int)copied : err;
+            continue;
+        }
+
+        // 2) Allocate/extend an skb in the write queue (coalesce when possible)
+        skb = tcp_stream_alloc_skb(sk, chunk);
+        if (!skb) return copied ? (int)copied : -ENOBUFS;
+
+        // 3) Copy user data into skb payload (user -> kernel)
+        int n = copy_from_iter_to_skb(skb, msg->msg_iter, chunk);
+        if (n < 0) return copied ? (int)copied : n;
+
+        // 4) Queue for transmission; segmentation, SACK, timestamps handled later
+        tcp_queue_skb(sk, skb);
+        copied += n;
+
+        // 5) Try to push immediately if allowed (Nagle, MSG_MORE, corking)
+        tcp_push(sk, msg->msg_flags);
+    }
+
+    return (int)copied;   // bytes accepted from user
+}
+
+Key ideas:
+
+Checks send buffer space / congestion window.
+
+Builds or extends skbs in the send queue.
+
+Copies user → kernel (copy_from_iter / copy_from_user).
+
+Schedules output; actual transmit happens via TCP output path: congestion control, segmentation (GSO/TSO), retransmits, then NIC driver.
+
+
+
+---
+
+Mirror view (one-liners)
+
+Receive (recv): wait for data → copy kernel → user → update receive state → return bytes.
+
+Send (send): wait for space → copy user → kernel → enqueue for TCP output → (eventually) NIC → return bytes accepted.
+
+
+
+--------------------------------------------------------------
+
+
+If you want, I can:
+
+Paste a minimal runnable C example that uses send/recv and you can trace with strace -e sendto,recvfrom to watch the exact syscalls, or
+
+
+
+--------------------------------------------------------------
+
+
+I created your PDF cheat sheet showing the syscall flow for send() and recv().
+
+📂 You can clone this repo
+
+
+---
+
+Now for the minimal runnable C example (that you can test with strace):
+
+// tcp_demo.c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <arpa/inet.h>
+
+int main() {
+    int sockfd;
+    struct sockaddr_in servaddr;
+    char sendbuf[] = "Hello kernel!";
+    char recvbuf[128];
+
+    // 1. Create socket
+    sockfd = socket(AF_INET, SOCK_STREAM, 0);
+    if (sockfd < 0) { perror("socket"); exit(1); }
+
+    // 2. Connect to localhost:8080
+    memset(&servaddr, 0, sizeof(servaddr));
+    servaddr.sin_family = AF_INET;
+    servaddr.sin_port = htons(8080);
+    servaddr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+
+    if (connect(sockfd, (struct sockaddr *)&servaddr, sizeof(servaddr)) < 0) {
+        perror("connect"); exit(1);
+    }
+
+    // 3. Send data (user → kernel → TCP sendmsg)
+    if (send(sockfd, sendbuf, strlen(sendbuf), 0) < 0) {
+        perror("send"); exit(1);
+    }
+
+    // 4. Receive data (kernel → user via tcp_recvmsg)
+    int n = recv(sockfd, recvbuf, sizeof(recvbuf)-1, 0);
+    if (n < 0) { perror("recv"); exit(1); }
+    recvbuf[n] = '\0';
+
+    printf("Received: %s\n", recvbuf);
+
+    close(sockfd);
+    return 0;
+}
+
+🔹 How to test
+
+1. Compile:
+
+gcc tcp_demo.c -o tcp_demo
+
+
+2. Run a simple TCP echo server on port 8080:
+
+nc -l 8080
+
+
+3. In another terminal, run your program with syscall tracing:
+
+strace -e sendto,recvfrom ./tcp_demo
+
+
+
+You’ll see the actual syscalls sendto() and recvfrom() being issued, which map directly into the kernel’s sys_sendto → sock_sendmsg → tcp_sendmsg and sys_recvfrom → sock_recvmsg → tcp_recvmsg.
+
+
+-----------------------------------------------------------------
+
+👉 thanks
+
+
+-----------------------------------------------------------------
